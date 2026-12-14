@@ -1198,11 +1198,14 @@ try {
     '...because it writes to its own tile instead', `the ↻ tile holds "${slots.autoTile}"`);
   ok(slots.tiles === 6, 'Five numbered slots and the autosave beside them',
     `${slots.tiles} tiles`);
-  ok(slots.inThree === 'TRAPPIST-1e' && slots.afterOneClick === 'TRAPPIST-1e',
-    'One click on a full slot does not overwrite it',
-    `"${slots.inThree}" still "${slots.afterOneClick}" after the first click`);
-  ok(slots.afterTwoClicks === 'Earth', '...and a second click does',
-    `"${slots.afterOneClick}" → "${slots.afterTwoClicks}"`);
+  // The two-click overwrite latch was removed in 050d6a8: a slot picked while
+  // armed saves at once, and the hint under the slots says so. This used to
+  // assert the latch and failed on every run since.
+  ok(slots.inThree === 'TRAPPIST-1e' && slots.afterOneClick === 'Earth',
+    'An armed click on a full slot saves over it at once, as the hint says',
+    `"${slots.inThree}" → "${slots.afterOneClick}" after one click`);
+  ok(slots.afterTwoClicks === 'Earth', '...and the next, unarmed click loads rather than saves',
+    `slot 3 = "${slots.afterTwoClicks}"`);
   ok(slots.emptyOneClick === 'Earth', 'An empty slot still saves on one click',
     `slot 5 = "${slots.emptyOneClick}"`);
 
