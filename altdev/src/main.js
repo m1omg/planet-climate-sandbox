@@ -1,4 +1,5 @@
 import { sanitizeParams } from './game/validation.js';
+import { urlSetting, shareUrl, followInUrl, copyText } from './game/sharelink.js';
 import { Simulation } from './sim/clock.js';
 import { carbonBudget, FOSSIL_TOTAL } from './physics/volatiles.js';
 import { EARTH, PRESETS } from './game/presets.js';
@@ -67,6 +68,8 @@ const PAN_KEY = `${NS}.panSpeed.v1`;
 const CLOUD_KEY = `${NS}.showClouds.v1`;
 
 function panSpeedPref() {
+  const fromUrl = Number(urlSetting('pan'));
+  if (urlSetting('pan') && PAN_SPEEDS.includes(fromUrl)) return fromUrl;
   try {
     const value = Number(localStorage.getItem(PAN_KEY));
     return PAN_SPEEDS.includes(value) ? value : DEFAULT_PAN_SPEED;
@@ -115,9 +118,15 @@ function atmosphereFromUrl() {
 const FAST_KEY = `${NS}.fastPhysics.v1`;
 const EASE_KEY = `${NS}.autoEase.v1`;
 function easePref() {
+  const u = urlSetting('ease');
+  if (u === 'on') return true;
+  if (u === 'off') return false;
   try { return localStorage.getItem(EASE_KEY) === 'on'; } catch { return false; }
 }
 function fastPref() {
+  const u = urlSetting('fast');
+  if (u === 'on') return true;
+  if (u === 'off') return false;
   try { return localStorage.getItem(FAST_KEY) === 'on'; } catch { return false; }
 }
 
@@ -153,6 +162,9 @@ function updateCloudButton() {
     : 'Clouds: hidden — a view only; they still cool the planet');
 }
 function cloudPref() {
+  const u = urlSetting('clouds');
+  if (u === 'on') return true;
+  if (u === 'off') return false;
   try { return localStorage.getItem(CLOUD_KEY) !== 'off'; } catch { return true; }
 }
 function qualityFromUrl() {
@@ -174,6 +186,10 @@ const rendererLog = [];
 // stick meant one curious click left the planet drawn on the CPU for good, hard
 // refresh included. The URL parameter covers the case where someone really does
 // want it every time.
+// Whether the renderer in use was picked on purpose -- by the URL or the
+// button -- rather than fallen back to. Only a picked one goes into a shared
+// link: a sender whose GPU failed should not put the recipient on the CPU.
+let rendererChosen = !!urlSetting('renderer');
 function rendererFromUrl() {
   const r = (new URLSearchParams(location.search).get('renderer') || '').toLowerCase();
   if (r === 'software' || r === 'sw' || r === 'cpu') return 'software';
@@ -228,9 +244,11 @@ async function useRenderer(kind) {
     $('#btn-gfx').title = t('Surface maps need WebGL2');
   }
   view.realistic = atmosphereFromUrl();
+  view.showClouds = cloudPref();
   updateRendererButton();
   updateQualityButton();
   updateAtmoButton();
+  updateCloudButton();
   // From here on the view is live, so a later collapse — a driver that gives up
   // mid-session — has somewhere to report to. During start-up the loop below
   // handles failure itself, which is why this is wired only after init().
@@ -296,6 +314,23 @@ function checkRendererHealth() {
   healthySince = null;
   if (view.lostSince == null) { view.lostSince = performance.now(); return; }
   if (performance.now() - view.lostSince > LOST_GRACE_MS) recoverRenderer('the context was never restored');
+}
+
+// The settings a shared link carries, as the query values their readers take.
+// Every one is written out, defaults included, so the recipient sees what the
+// sender sees rather than whatever their own browser remembered.
+function currentSettings() {
+  const renderer = view.software ? 'software' : (view.api === 'WebGL1' ? 'gl1' : 'gl2');
+  return {
+    graphics: (view.software ? graphicsFromUrl() : view.wantTextures) ? 'textured' : 'procedural',
+    quality: view.quality === 'low' ? 'low' : 'high',
+    atmosphere: view.realistic ? 'realistic' : 'stylised',
+    renderer: rendererChosen && renderer !== 'gl2' ? renderer : null,
+    clouds: view.showClouds === false ? 'off' : 'on',
+    pan: panSpeed,
+    fast: sim.world.fastPhysics ? 'on' : 'off',
+    ease: sim.autoEase ? 'on' : 'off',
+  };
 }
 
 function graphicsFromUrl() {
@@ -597,6 +632,21 @@ function setPresetActive(id) {
   activePreset = id;
   document.querySelectorAll('[data-preset]').forEach((b) =>
     b.classList.toggle('active', b.dataset.preset === id));
+  syncShelf();
+}
+
+// The Worlds button carries the current world's name, so folding the list away
+// does not cost you the one thing it was telling you.
+function syncShelf() {
+  const el = $('#shelf-world');
+  if (!el) return;
+  // The typed name as typed -- it is what the save slot and the export file
+  // will carry -- but a preset's own name in the language the page is in, the
+  // same way its chip is written.
+  const typed = (worldName ?? '').trim();
+  el.textContent = typed
+    || (activePreset && (tx('presets', activePreset) || PRESETS[activePreset]?.name))
+    || t('Custom world');
 }
 
 // ---------------------------------------------------------------------------
@@ -619,6 +669,7 @@ function setWorldName(v, { toField = true } = {}) {
   if (el && toField) el.value = worldName ?? '';
   if (el) el.placeholder = PRESETS[activePreset]?.name || 'Custom world';
   syncSlots();
+  syncShelf();
 }
 // Which real world, if any, this preset is. Geography is not a function of
 // climate: warming Earth does not move its continents, so the map stays put
@@ -2127,6 +2178,7 @@ function bindControls() {
   slowBtn.addEventListener('click', () => {
     sim.autoEase = !sim.autoEase;
     try { localStorage.setItem(EASE_KEY, sim.autoEase ? 'on' : 'off'); } catch { }
+    followInUrl('ease', sim.autoEase ? 'on' : 'off');
     syncSlow();
     toast(sim.autoEase ? 'Auto-ease on — the clock slows through a tipping'
                        : 'Auto-ease off');
@@ -2150,6 +2202,7 @@ function bindControls() {
   fastBtn.addEventListener('click', () => {
     sim.world.fastPhysics = !sim.world.fastPhysics;
     try { localStorage.setItem(FAST_KEY, sim.world.fastPhysics ? 'on' : 'off'); } catch { }
+    followInUrl('fast', sim.world.fastPhysics ? 'on' : 'off');
     syncFast();
     toast(sim.world.fastPhysics
       ? 'Fast physics on — about 1.4×, third-digit accuracy'
@@ -2176,6 +2229,7 @@ function bindControls() {
     if (!PAN_SPEEDS.includes(selected)) { updatePanSelect(); return; }
     panSpeed = selected;
     try { localStorage.setItem(PAN_KEY, String(panSpeed)); } catch { }
+    followInUrl('pan', panSpeed);
     updatePanSelect();
     toast(t(`Panning speed: ${panSpeed}×`));
   });
@@ -2200,9 +2254,12 @@ function bindControls() {
     }
     if (skipped.length) console.warn('skipped renderers —', skipped.join(' · '));
     b.disabled = false;
+    rendererChosen = true;
+    followInUrl('renderer', view.software ? 'software' : (view.api === 'WebGL1' ? 'gl1' : 'gl2'));
     if (!ok || view.failed) {
       await useRenderer('software');
       toast(t('No GPU rendering available here — staying in software'));
+      followInUrl('renderer', 'software');
     } else {
       const why = skipped.length ? `  ·  skipped ${skipped[0]}` : '';
       toast(LABELS[next] + why + '  ·  reload returns to the best available');
@@ -2212,6 +2269,7 @@ function bindControls() {
     const next = view.quality === 'high' ? 'low' : 'high';
     view.setQuality(next);
     try { localStorage.setItem(QUALITY_KEY, next); } catch { }
+    followInUrl('quality', next);
     updateQualityButton();
     toast(next === 'low'
       ? 'Low detail — smaller render, no relief shading, simpler clouds'
@@ -2220,6 +2278,7 @@ function bindControls() {
   $('#btn-atmo').addEventListener('click', () => {
     view.realistic = !view.realistic;
     try { localStorage.setItem(ATMO_KEY, view.realistic ? 'realistic' : 'stylised'); } catch { }
+    followInUrl('atmosphere', view.realistic ? 'realistic' : 'stylised');
     if (view.software) view.skyKey = '';      // the CPU path caches its sky
     updateAtmoButton();
     toast(view.realistic
@@ -2231,6 +2290,7 @@ function bindControls() {
   $('#btn-clouds').addEventListener('click', () => {
     view.showClouds = view.showClouds === false;
     try { localStorage.setItem(CLOUD_KEY, view.showClouds ? 'on' : 'off'); } catch { }
+    followInUrl('clouds', view.showClouds ? 'on' : 'off');
     if (view.software) view.skyKey = '';      // the CPU path caches its frame
     updateCloudButton();
     toast(view.showClouds
@@ -2240,9 +2300,55 @@ function bindControls() {
   $('#btn-gfx').addEventListener('click', () => {
     if (!view.texturesLoaded) { toast(t('Surface maps are not available in this build')); return; }
     view.wantTextures = !view.wantTextures;
+    followInUrl('graphics', view.wantTextures ? 'textured' : 'procedural');
     updateGfxButton();
     toast(view.wantTextures ? 'Generated surface maps' : 'Procedural graphics');
   });
+
+  // 🔗 A link to this world with these settings, on the clipboard. Made on
+  // demand rather than kept in the address bar, so the bar stays short.
+  $('#btn-share').addEventListener('click', async () => {
+    writeHash();
+    const link = shareUrl(location.href, currentSettings());
+    if (await copyText(link)) {
+      toast(t('Link copied — it opens this world with these view settings'), 4000);
+    } else {
+      // No clipboard (an insecure origin, or a browser that refuses): show
+      // the link so it can be copied by hand.
+      try { prompt(t('Copy this link'), link); } catch { toast(link, 8000); }
+    }
+  });
+
+  // --- the Worlds / Saves menus --------------------------------------------
+  // They open over the panel instead of living in it. Only one at a time, and
+  // anything that completes -- picking a world, picking a slot -- puts the menu
+  // away, because a menu still covering the thing you just chose is in the way.
+  // Arming a save is NOT completing: `Save…` sits outside #slots precisely so
+  // that arming leaves the menu up for you to pick a slot into.
+  const MENUS = [['#btn-worlds', '#menu-worlds'], ['#btn-saves', '#menu-saves']];
+  const openMenu = (want) => {
+    for (const [btn, menu] of MENUS) {
+      const on = menu === want;
+      $(menu).hidden = !on;
+      $(btn).setAttribute('aria-expanded', String(on));
+    }
+    $('#menu-scrim').hidden = !want;
+    if (want) {
+      // Anchor the menu under the shelf rather than at a guessed offset: the
+      // header is a different height once the title wraps, and it wraps in
+      // Slovak at widths where it does not in English.
+      const r = $('.shelf').getBoundingClientRect();
+      const p = $('#controls').getBoundingClientRect();
+      $('#controls').style.setProperty('--shelf-bottom', `${Math.round(r.bottom - p.top + 8)}px`);
+    }
+  };
+  for (const [btn, menu] of MENUS) {
+    $(btn).addEventListener('click', () => openMenu($(menu).hidden ? menu : null));
+  }
+  $('#menu-scrim').addEventListener('click', () => openMenu(null));
+  $('#presets').addEventListener('click', () => openMenu(null));
+  $('#slots').addEventListener('click', () => openMenu(null));
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') openMenu(null); });
 
   $('#scenario-banner .sc-close').addEventListener('click', closeScenario);
   // One tab at each edge, each opening the panel it points at. This used to be a

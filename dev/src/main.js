@@ -1,4 +1,5 @@
 import { sanitizeParams } from './game/validation.js';
+import { urlSetting, shareUrl, followInUrl, copyText } from './game/sharelink.js';
 import { Simulation } from './sim/clock.js';
 import { carbonBudget, FOSSIL_TOTAL } from './physics/volatiles.js';
 import { EARTH, PRESETS } from './game/presets.js';
@@ -112,6 +113,10 @@ const rendererLog = [];
 // stick meant one curious click left the planet drawn on the CPU for good, hard
 // refresh included. The URL parameter covers the case where someone really does
 // want it every time.
+// Whether the renderer in use was picked on purpose -- by the URL or the
+// button -- rather than fallen back to. Only a picked one goes into a shared
+// link: a sender whose GPU failed should not put the recipient on the CPU.
+let rendererChosen = !!urlSetting('renderer');
 function rendererFromUrl() {
   const r = (new URLSearchParams(location.search).get('renderer') || '').toLowerCase();
   if (r === 'software' || r === 'sw' || r === 'cpu') return 'software';
@@ -233,6 +238,19 @@ function checkRendererHealth() {
   healthySince = null;
   if (view.lostSince == null) { view.lostSince = performance.now(); return; }
   if (performance.now() - view.lostSince > LOST_GRACE_MS) recoverRenderer('the context was never restored');
+}
+
+// The settings a shared link carries, as the query values their readers take.
+// Every one is written out, defaults included, so the recipient sees what the
+// sender sees rather than whatever their own browser remembered.
+function currentSettings() {
+  const renderer = view.software ? 'software' : (view.api === 'WebGL1' ? 'gl1' : 'gl2');
+  return {
+    graphics: (view.software ? graphicsFromUrl() : view.wantTextures) ? 'textured' : 'procedural',
+    quality: view.quality === 'low' ? 'low' : 'high',
+    atmosphere: view.realistic ? 'realistic' : 'stylised',
+    renderer: rendererChosen && renderer !== 'gl2' ? renderer : null,
+  };
 }
 
 function graphicsFromUrl() {
@@ -1656,9 +1674,12 @@ function bindControls() {
     }
     if (skipped.length) console.warn('skipped renderers —', skipped.join(' · '));
     b.disabled = false;
+    rendererChosen = true;
+    followInUrl('renderer', view.software ? 'software' : (view.api === 'WebGL1' ? 'gl1' : 'gl2'));
     if (!ok || view.failed) {
       await useRenderer('software');
       toast('No GPU rendering available here — staying in software');
+      followInUrl('renderer', 'software');
     } else {
       const why = skipped.length ? `  ·  skipped ${skipped[0]}` : '';
       toast(LABELS[next] + why + '  ·  reload returns to the best available');
@@ -1668,6 +1689,7 @@ function bindControls() {
     const next = view.quality === 'high' ? 'low' : 'high';
     view.setQuality(next);
     try { localStorage.setItem(QUALITY_KEY, next); } catch { }
+    followInUrl('quality', next);
     updateQualityButton();
     toast(next === 'low'
       ? 'Low detail — smaller render, no relief shading, simpler clouds'
@@ -1676,6 +1698,7 @@ function bindControls() {
   $('#btn-atmo').addEventListener('click', () => {
     view.realistic = !view.realistic;
     try { localStorage.setItem(ATMO_KEY, view.realistic ? 'realistic' : 'stylised'); } catch { }
+    followInUrl('atmosphere', view.realistic ? 'realistic' : 'stylised');
     if (view.software) view.skyKey = '';      // the CPU path caches its sky
     updateAtmoButton();
     toast(view.realistic
@@ -1685,8 +1708,23 @@ function bindControls() {
   $('#btn-gfx').addEventListener('click', () => {
     if (!view.texturesLoaded) { toast('Surface maps are not available in this build'); return; }
     view.wantTextures = !view.wantTextures;
+    followInUrl('graphics', view.wantTextures ? 'textured' : 'procedural');
     updateGfxButton();
     toast(view.wantTextures ? 'Generated surface maps' : 'Procedural graphics');
+  });
+
+  // 🔗 A link to this world with these settings, on the clipboard. Made on
+  // demand rather than kept in the address bar, so the bar stays short.
+  $('#btn-share').addEventListener('click', async () => {
+    writeHash();
+    const link = shareUrl(location.href, currentSettings());
+    if (await copyText(link)) {
+      toast('Link copied — it opens this world with these view settings', 4000);
+    } else {
+      // No clipboard (an insecure origin, or a browser that refuses): show
+      // the link so it can be copied by hand.
+      try { prompt('Copy this link', link); } catch { toast(link, 8000); }
+    }
   });
 
   $('#scenario-banner .sc-close').addEventListener('click', closeScenario);

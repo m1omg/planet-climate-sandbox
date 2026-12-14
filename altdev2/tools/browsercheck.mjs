@@ -1096,9 +1096,10 @@ try {
   if (!renderer.software) ok(presets.earlyMoon.body === 'earlyMoon', 'Ancient Moon loads the real lunar map', presets.earlyMoon.body);
   // Counted against the module rather than against a number written here, which
   // went stale the first time a preset was added and failed for no reason worth
-  // anyone's attention.
+  // anyone's attention. A `builder` preset is reached through "Build a planet",
+  // not a chip, so it is not counted.
   const presetTotal = await evaluate(
-    `import('./src/game/presets.js').then((m) => Object.keys(m.PRESETS).length)`);
+    `import('./src/game/presets.js').then((m) => Object.values(m.PRESETS).filter((p) => !p.builder).length)`);
   ok(presets.presetCount === presetTotal,
     'Every preset in the module has a button in the live DOM',
     `${presets.presetCount} of ${presetTotal}`);

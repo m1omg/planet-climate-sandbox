@@ -74,7 +74,82 @@ for (const build of ['', 'dev/', 'altdev/', 'altdev2/']) {
     assert.match(fn('restore'), /closeScenario\(\)/);
     assert.match(fn('syncSlots'), /escHtml\(s.name/);
   });
-  if (build.startsWith('altdev')) {
+  // The 🔗 button: a link that carries the view settings as well as the world.
+  // Each setting the link writes has to come back through this build's own
+  // reader, or the link only looks like it works.
+  const alt = build.startsWith('altdev');
+  await (async () => {
+    let mod;
+    try { mod = await import(new URL('src/game/sharelink.js', base)); }
+    catch (error) { failures++; console.error('FAIL', build || 'main', 'settings link module', error.message); return; }
+    const readers = ['graphicsFromUrl', 'qualityFromUrl', 'atmosphereFromUrl', 'rendererFromUrl',
+      ...(alt ? ['cloudPref', 'panSpeedPref', 'easePref', 'fastPref'] : [])];
+    const read = (search) => new Function('location', 'localStorage', 'urlSetting', 'PAN_SPEEDS', 'DEFAULT_PAN_SPEED',
+      `const QUALITY_KEY='q',ATMO_KEY='a',CLOUD_KEY='c',PAN_KEY='p',EASE_KEY='e',FAST_KEY='f';\n`
+      + readers.map(fn).join('\n')
+      + `\nreturn {${readers.map((r) => `${r}: ${r}()`).join(', ')}};`)(
+      { search }, { getItem: () => null }, (k) => mod.urlSetting(k, search), [0.5, 1, 2], 1);
+    const cases = [
+      [{ graphics: 'procedural', quality: 'low', atmosphere: 'realistic', renderer: 'software',
+         clouds: 'off', pan: 2, fast: 'on', ease: 'on' },
+       { graphicsFromUrl: false, qualityFromUrl: 'low', atmosphereFromUrl: true, rendererFromUrl: 'software',
+         cloudPref: false, panSpeedPref: 2, easePref: true, fastPref: true }],
+      [{ graphics: 'textured', quality: 'high', atmosphere: 'stylised', renderer: 'gl1',
+         clouds: 'on', pan: 0.5, fast: 'off', ease: 'off' },
+       { graphicsFromUrl: true, qualityFromUrl: 'high', atmosphereFromUrl: false, rendererFromUrl: 'gl1',
+         cloudPref: true, panSpeedPref: 0.5, easePref: false, fastPref: false }],
+    ];
+    check('settings link round-trips through the readers', () => {
+      for (const [settings, want] of cases) {
+        const href = mod.shareUrl('https://x.test/p/index.html?selftest&quality=high#mass=2', settings);
+        const u = new URL(href);
+        assert.equal(u.hash, '#mass=2', 'the world rides along');
+        assert.ok(!u.searchParams.has('selftest'), 'session-only keys are dropped');
+        const got = read(u.search);
+        for (const r of readers) assert.equal(got[r], want[r], `${r} from ${u.search}`);
+      }
+    });
+    check('a control keeps the address bar truthful', () => {
+      const loc = { pathname: '/p/', search: '?graphics=procedural&quality=low', hash: '#mass=2' };
+      const hist = { replaceState(a, b, url) { const i = url.indexOf('?'), h = url.indexOf('#');
+        loc.search = i < 0 ? '' : url.slice(i, h < 0 ? undefined : h); loc.hash = h < 0 ? '' : url.slice(h); } };
+      mod.followInUrl('graphics', 'textured', loc, hist);
+      assert.equal(loc.search, '?graphics=textured&quality=low'); assert.equal(loc.hash, '#mass=2');
+      mod.followInUrl('atmosphere', 'realistic', loc, hist);
+      assert.equal(loc.search, '?graphics=textured&quality=low', 'a key the bar lacks is not added');
+    });
+  })();
+  check('the share button is on the page and wired, and the toggles follow the URL', () => {
+    const html = readFileSync(new URL('index.html', base), 'utf8');
+    assert.ok(html.includes('id="btn-share"'), 'the button is in index.html');
+    assert.match(source, /\$\('#btn-share'\)\.addEventListener\('click'/);
+    assert.match(source, /function currentSettings\(/);
+    for (const k of ['graphics', 'quality', 'atmosphere', 'renderer', ...(alt ? ['clouds', 'pan', 'fast', 'ease'] : [])]) {
+      assert.match(source, new RegExp(`followInUrl\\('${k}'`), `${k} toggle follows the URL`);
+      assert.match(fn('currentSettings'), new RegExp(`\\b${k}:`), `${k} is in the link`);
+    }
+  });
+  if (alt) {
+    // The clouds switch was applied to the placeholder view before start-up and
+    // lost when the real renderer replaced it, so clouds-off never survived a
+    // reload -- or a shared link.
+    // The presets and saves fold into menus off a shelf in the panel head, so
+    // the panel opens on the sliders instead of 780px of chips and slots.
+    check('worlds and saves are a compact menu, not the top of the panel', () => {
+      const html = readFileSync(new URL('index.html', base), 'utf8');
+      const head = html.slice(html.indexOf('<header class="panel-head">'), html.indexOf('</header>'));
+      assert.ok(head.includes('id="btn-worlds"') && head.includes('id="btn-saves"') && head.includes('id="shelf-world"'), 'the shelf is in the panel head');
+      const worlds = html.slice(html.indexOf('id="menu-worlds"'));
+      assert.ok(html.includes('id="menu-worlds"') && worlds.indexOf('id="presets"') < worlds.indexOf('</div>\n'), 'the presets live in the Worlds menu');
+      const scroller = html.slice(html.indexOf('<div class="scroller">'), html.indexOf('id="menu-scrim"'));
+      assert.ok(html.includes('id="menu-scrim"') && !scroller.includes('id="presets"') && !scroller.includes('id="slots"'), 'not in the scroller');
+      assert.match(fn('setPresetActive'), /syncShelf\(\)/);
+      assert.match(fn('setWorldName'), /syncShelf\(\)/);
+      assert.match(source, /\$\('#presets'\)\.addEventListener\('click', \(\) => openMenu\(null\)\)/);
+    });
+    check('a new renderer takes the clouds setting', () => {
+      assert.match(fn('useRenderer'), /view\.showClouds = cloudPref\(\)/);
+    });
     check('reset sampling clears epochs before capturing the new world', () => {
       const hook=source.match(/sim.onSample = \(w\) => \{[\s\S]*?\n\};/)[0];
       const run=new Function('w',`let suspendCapture=false,epochs=[{id:'old'}],marks=[{t:.2}],
